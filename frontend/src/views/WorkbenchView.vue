@@ -86,6 +86,22 @@
       </form>
     </div>
 
+    <div v-if="actionPrompt" class="modal-backdrop" data-testid="action-modal">
+      <form class="modal" @submit.prevent="submitAction">
+        <h3>{{ actionPrompt.action }}：{{ actionPrompt.row.id }}</h3>
+        <label v-for="field in actionPrompt.fields" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input v-model="actionValues[field]" :data-testid="`action-input-${field}`" />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="actionPrompt = null">取消</button>
+          <button class="btn primary" data-testid="submit-action" type="submit" :disabled="acting">
+            {{ acting ? '提交中…' : '确认执行' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -115,14 +131,17 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
-const stats = computed(() => [
-  { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
-  {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
-  },
-])
+const actionPrompt = ref<{ action: string; row: EntryRow; fields: string[] } | null>(null)
+const actionValues = ref<Record<string, string>>({})
+const acting = ref(false)
+const stats = computed(() => {
+  const labels = meta.metricStatuses ?? [meta.statuses[0], meta.statuses[1], '已确认']
+  const values = [total.value]
+  for (const status of labels.slice(1)) {
+    values.push(rows.value.filter((row) => String(row.status) === status).length)
+  }
+  return meta.metrics.map((label, index) => ({ label, value: values[index] ?? 0 }))
+})
 const statusSummary = computed(() =>
   meta.statuses.map((status) => ({
     status,
@@ -167,8 +186,32 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  const fields = meta.actionValues?.[action]
+  if (fields?.length) {
+    actionPrompt.value = { action, row, fields }
+    actionValues.value = Object.fromEntries(fields.map((field) => [field, '']))
+    return
+  }
+  await executeAction(action, row, {})
+}
+
+async function submitAction() {
+  if (!actionPrompt.value) return
+  const { action, row } = actionPrompt.value
+  acting.value = true
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    await executeAction(action, row, { ...actionValues.value })
+    actionPrompt.value = null
+  } finally {
+    acting.value = false
+  }
+}
+
+async function executeAction(action: string, row: EntryRow, values: Record<string, string>) {
+  errorMessage.value = ''
+  try {
+    const hasValues = Object.values(values).some((value) => value.trim())
+    const result = await applyAction(meta.key, Number(row.id), action, hasValues ? values : undefined)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
